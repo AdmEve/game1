@@ -12,8 +12,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Test + build Android APK
+  unit-and-build:
+    name: Unit tests + web build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,49 +26,87 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: Check Bazaar store isolation
+        run: if grep -qi 'myket\|mservices' dist/assets/*.js; then echo "The Bazaar build names Myket"; exit 1; fi
 
-      # The production build must boot, win level 1 with real taps, go home with back and open the garage, with no
-      # page errors, before an APK is published (scripts/smoke.cjs).
-      - name: Smoke test (production build, headless browser)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-bazaar
+          path: dist
+          retention-days: 1
+
+  # Run the 14 headless browser smoke scripts across 4 parallel shards alongside the Android APK build,
+  # keeping full coverage while cutting CI wall-clock time from ~18 min to ~4 min.
+  smoke:
+    name: Smoke tests (shard ${{ matrix.shard }}/4)
+    needs: unit-and-build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            scripts: smoke.cjs fatal.cjs oldwebview.cjs
+          - shard: 2
+            scripts: holdpreview.cjs helpsopen.cjs hintoffer.cjs quitcost.cjs
+          - shard: 3
+            scripts: fairgo.cjs transfer.cjs missions.cjs rewind.cjs
+          - shard: 4
+            scripts: talk.cjs endless.cjs a11y.cjs
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-bazaar
+          path: dist
+
+      - name: Smoke test shard ${{ matrix.shard }}
         run: |
           npm i --no-save playwright@1.63.0 axe-core@4.10.3
           npx playwright install --with-deps chromium
           npx vite preview --port 4173 --host 127.0.0.1 > preview.log 2>&1 &
           for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:4173/ && break; sleep 1; done
-          URL=http://127.0.0.1:4173/ node scripts/smoke.cjs
-          # Without WebGL, or failing while loading, it must say so on the splash with a retry (scripts/fatal.cjs).
-          URL=http://127.0.0.1:4173/ node scripts/fatal.cjs
-          # Older WebViews (Chrome 84+): no roundRect, CSS without :has()/inset, the update page (scripts/oldwebview.cjs).
-          URL=http://127.0.0.1:4173/ node scripts/oldwebview.cjs
-          # Hold to see the way out: real pointer events, quick taps never show it (scripts/holdpreview.cjs).
-          URL=http://127.0.0.1:4173/ node scripts/holdpreview.cjs
-          # Helps open one at a time on levels 6, 9 and 12, as a new player meets them (scripts/helpsopen.cjs).
-          URL=http://127.0.0.1:4173/ node scripts/helpsopen.cjs
-          # Past the ramp, hints come only when asked (scripts/hintoffer.cjs).
-          URL=http://127.0.0.1:4173/ node scripts/hintoffer.cjs
-          # Leaving a level in play costs what losing it costs, and asks first (scripts/quitcost.cjs).
-          URL=http://127.0.0.1:4173/ node scripts/quitcost.cjs
-          # The lose card's paid continue is offered only when one more bay can still win (scripts/fairgo.cjs).
-          URL=http://127.0.0.1:4173/ node scripts/fairgo.cjs
-          # Progress to another phone by code: refuses bad codes, asks first, keeps this phone's purchases (scripts/transfer.cjs).
-          URL=http://127.0.0.1:4173/ node scripts/transfer.cjs
-          # «امروز»: daily missions count wins, claims pay, the rush starts from the card (scripts/missions.cjs).
-          URL=http://127.0.0.1:4173/ node scripts/missions.cjs
-          # A hopeless loss offers going back to before the losing tap, replayed exactly (scripts/rewind.cjs).
-          URL=http://127.0.0.1:4173/ node scripts/rewind.cjs
-          # Characters' lines write themselves in, in their voices; tap, voices off, reduced motion, the veil (scripts/talk.cjs).
-          URL=http://127.0.0.1:4173/ node scripts/talk.cjs
-          # After the 240 levels, Endless Tehran: Play goes on to 241, wins pay, no lives (scripts/endless.cjs).
-          URL=http://127.0.0.1:4173/ node scripts/endless.cjs
-          # Screen-reader names and structure on the main screens (axe-core, WCAG 2 A/AA: scripts/a11y.cjs).
-          URL=http://127.0.0.1:4173/ node scripts/a11y.cjs
+          for s in ${{ matrix.scripts }}; do
+            echo "=== Running scripts/$s ==="
+            URL=http://127.0.0.1:4173/ node "scripts/$s"
+          done
 
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: smoke-failure
+          name: smoke-failure-shard-${{ matrix.shard }}
           path: smoke-fail.png
           if-no-files-found: ignore
+
+  # Build both store APKs in parallel with the smoke shards; publishing still waits for every smoke shard to pass.
+  android:
+    name: Build Android APKs (Cafe Bazaar, Myket)
+    needs: unit-and-build
+    runs-on: ubuntu-latest
+    outputs:
+      signed_with: ${{ steps.sign.outputs.signed_with }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-bazaar
+          path: dist
 
       - uses: actions/setup-java@v4
         with:
@@ -78,6 +116,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Signing key
+        id: sign
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -85,7 +124,7 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > android/app/zendegi.keystore
             echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "SIGNED_WITH=release key" >> "$GITHUB_ENV"
+            echo "signed_with=release key" >> "$GITHUB_OUTPUT"
           else
             # No release key configured: sign with a throwaway key so the APK still installs for testing.
             PW=$(openssl rand -hex 16)
@@ -93,7 +132,7 @@ jobs:
               -validity 3650 -storepass "$PW" -keypass "$PW" -dname "CN=Test build" >/dev/null
             echo "::add-mask::$PW"
             echo "KEYSTORE_PASSWORD=$PW" >> "$GITHUB_ENV"
-            echo "SIGNED_WITH=temporary test key (NOT for store upload)" >> "$GITHUB_ENV"
+            echo "signed_with=temporary test key (NOT for store upload)" >> "$GITHUB_OUTPUT"
           fi
 
       # One APK per store (BEST_IN_MARKET_PLAN N12): Cafe Bazaar's from the web build tested above, then the web part
@@ -102,7 +141,6 @@ jobs:
         env:
           VERSION_CODE: ${{ github.run_number }}
         run: |
-          if grep -qi 'myket\|mservices' dist/assets/*.js; then echo "The Bazaar build names Myket"; exit 1; fi
           npx cap sync android
           chmod +x android/gradlew
           (cd android && ./gradlew --no-daemon assembleBazaarRelease)
@@ -120,12 +158,23 @@ jobs:
             Rahbandoon.apk
             Rahbandoon-myket.apk
 
+  release:
+    name: Publish latest Android release
+    needs: [smoke, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Rahbandoon-android-apk
+
       - name: Publish "latest" release (download link for your phone)
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNED_WITH: ${{ needs.android.outputs.signed_with }}
         run: |
-          gh release delete android-latest --yes --cleanup-tag || true
+          gh release delete android-latest --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
           gh release create android-latest Rahbandoon.apk Rahbandoon-myket.apk \
+            --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Rahbandoon – latest build (${GITHUB_REF_NAME}, #${{ github.run_number }})" \
             --notes "Install on Android: open this page on your phone, tap **Rahbandoon.apk**, then allow installing from this source.
