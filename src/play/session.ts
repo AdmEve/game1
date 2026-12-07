@@ -29,6 +29,19 @@ function pigeonParts() {
   return (pigeonKit = { grey, neck, bodyG, headG });
 }
 
+/** Shared crane geometry and materials (kept across levels so first crane use never stalls). */
+let craneKit: { cableG: THREE.BufferGeometry; cableM: THREE.Material; hookG: THREE.BufferGeometry; hookM: THREE.Material } | null = null;
+function craneParts() {
+  if (craneKit) return craneKit;
+  const cableG = new THREE.CylinderGeometry(0.025, 0.025, 1, 6);
+  const cableM = new THREE.MeshStandardMaterial({ color: 0x222831, metalness: 0.6 });
+  const hookG = new THREE.TorusGeometry(0.12, 0.035, 8, 16, Math.PI * 1.4);
+  const hookM = new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.6, roughness: 0.3 });
+  for (const x of [cableG, cableM, hookG, hookM]) x.userData.keep = true;
+  return (craneKit = { cableG, cableM, hookG, hookM });
+}
+const IDLE_V = new THREE.Vector3();
+
 /** The hint worker (created on first use); falls back to a small search on the main thread if workers are unavailable. */
 let hintWorker: Worker | null | undefined;
 const PICK_INV = new THREE.Matrix4(), PICK_RAY = new THREE.Ray(), PICK_P = new THREE.Vector3(), PICK_BOX = new THREE.Box3();
@@ -83,7 +96,7 @@ type World = ReturnType<typeof buildWorld>;
  * built while the win card shows), so going on usually finds its world ready.
  */
 const worlds = new Map<string, World>();
-const worldKey = (w: number, h: number, seed: number, o: WorldOpts) => [w, h, seed, o.night, o.snow, o.landmark, o.autumn, o.boulevard, o.yalda, o.nowruz, o.stop].join('|');
+const worldKey = (w: number, h: number, seed: number, o: WorldOpts) => [w, h, seed, o.night, o.light, o.snow, o.landmark, o.autumn, o.boulevard, o.yalda, o.nowruz, o.stop].join('|');
 function worldFor(w: number, h: number, seed: number, o: WorldOpts) {
   const it = worldSteps(w, h, seed, o);
   for (;;) { const r = it.next(); if (r.done) return r.value; }
@@ -229,7 +242,7 @@ export class Session {
       const roll = (idx * 2654435761 + seed * 40503) >>> 0;
       let skin = skins.length && roll % (sedan ? 4 : 2) === 0 ? skins[(roll >>> 4) % skins.length] : undefined;
       if (!skin && v.kind === 'p405' && true) skin = 'pars'; // every 405 is a Peugeot Pars
-      const o = makeVehicle(v.kind, v.color, skin);
+      const o = makeVehicle(v.kind, v.color, skin, { headlights: !!(worldOpts.night || worldOpts.light === 'dusk') });
       const cells = cellsOf(v);
       const a = this.L.cell(...cells[0]), b = this.L.cell(...cells[cells.length - 1]);
       o.root.position.set((a.x + b.x) / 2, LOT_Y, (a.z + b.z) / 2);
@@ -324,7 +337,7 @@ export class Session {
   /** Passengers-to-be strolling along the park path behind the sidewalk. */
   private chapterPlace = '';
   private walkers: { p: Person; x: number; dir: number; speed: number; phase: number }[] = [];
-  private pigeons: { o: THREE.Group; home: THREE.Vector3; away: boolean }[] = [];
+  private pigeons: { o: THREE.Group; head: THREE.Object3D; home: THREE.Vector3; away: boolean }[] = [];
   private dressStreets(seed: number) {
     let r = seed * 48271 % 2147483647;
     const rnd = () => ((r = (r * 48271) % 2147483647) / 2147483647);
@@ -360,7 +373,7 @@ export class Session {
       const home = new THREE.Vector3(this.L.bayX[this.L.bayX.length - 1] - 0.4 + rnd() * 2.2, 0.18, this.L.walkZ + 0.75 + rnd() * 0.3);
       o.position.copy(home); o.rotation.y = rnd() * 6.28;
       this.group.add(o);
-      this.pigeons.push({ o, home, away: false });
+      this.pigeons.push({ o, head: hd, home, away: false });
     }
   }
   private scarePigeons() {
@@ -1035,14 +1048,15 @@ export class Session {
       puff(this.group, out, 0.5);
     }
     const pts = this.route(i, bay);
-    // Drop off the lot curb onto the road during the first stretch.
-    const exitFrac = (() => { const path = roundedPath(pts); const d0 = pts[0].distanceTo(pts[1]); return Math.min(0.5, (d0 * 0.6) / path.getLength()); })();
+    // Drop off the lot curb onto the road during the first stretch (build the full path once and reuse it).
+    const fullPath = roundedPath(pts, 0.8);
+    const exitFrac = Math.min(0.5, (pts[0].distanceTo(pts[1]) * 0.6) / Math.max(1e-4, fullPath.getLength()));
     const smoke = setInterval(() => puff(this.group, o.root.position, 0.5), 90);
     setTimeout(() => clearInterval(smoke), 350);
     // Set off at once: a tapped car must never sit still. The car leaving the bay does so through the
     // exit lane, so it cannot be blocked by us; if the bay is still busy we pull up short of its mouth.
     const opts = { vmax: heavy ? 9 : 13, onProgress: (u: number) => { o.root.position.y = u < exitFrac ? LOT_Y * (1 - u / exitFrac) : 0; } };
-    if (turn.isFreed()) await drive(o.root, o.body, roundedPath(pts, 0.8), opts);
+    if (turn.isFreed()) await drive(o.root, o.body, fullPath, opts);
     else {
       // Stop a car's length short of the bay's mouth until the car in it has driven out.
       const n = pts.length, mouth = pts[n - 2], dir = mouth.clone().sub(pts[n - 3]).setY(0).normalize();
@@ -1065,8 +1079,9 @@ export class Session {
     const pb = this.plates.get(i); if (pb) { this.retire(pb); this.plates.delete(i); }
     const br = this.broken.get(i); if (br) { this.retire(br.badge, br.hazard); this.broken.delete(i); }
     sfx.craneSound(); haptic('medium');
-    const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1, 6), new THREE.MeshStandardMaterial({ color: 0x222831, metalness: 0.6 }));
-    const hook = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.035, 8, 16, Math.PI * 1.4), new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.6, roughness: 0.3 }));
+    const { cableG, cableM, hookG, hookM } = craneParts();
+    const cable = new THREE.Mesh(cableG, cableM);
+    const hook = new THREE.Mesh(hookG, hookM);
     this.group.add(cable, hook);
     const place = () => {
       const top = o.root.position.y + 1.35, sky = 16;
@@ -1183,10 +1198,15 @@ export class Session {
 
   /** The bay that is the last one free (warned about), or -1; and whether this level has said so yet. */
   private warnBay = -1; private warned = false;
+  private hasCarInLot(): boolean {
+    const a = this.s.inLot;
+    for (let i = 0; i < a.length; i++) if (a[i]) return true;
+    return false;
+  }
   private updateBayWarning(t: number) {
     let free = 0, k = -1;
     for (let b = 0; b < this.s.bays.length; b++) if (!this.s.bays[b]) { free++; k = b; }
-    const bay = !this.ended && !this.s.over && free === 1 && this.s.inLot.some(Boolean) ? k : -1;
+    const bay = !this.ended && !this.s.over && free === 1 && this.hasCarInLot() ? k : -1;
     if (bay !== this.warnBay) {
       this.warnBay = bay;
       if (bay >= 0) { haptic('light'); if (!this.warned) { this.warned = true; this.hooks.toast('آخرین جای پارک! با حساب بزن.'); } }
@@ -1199,46 +1219,48 @@ export class Session {
     this.updateBayWarning(t);
     const real = Math.max(0, t - this.lastT), dt = Math.min(0.05, real); this.lastT = t;
     // Hard mode clock: runs from the first tap while cars are still in the lot and no modal is open.
-    if (this.level.time && this.taps > 0 && !this.ended && this.hooks.canPlay() && this.s.inLot.some(Boolean)) {
+    if (this.level.time && this.taps > 0 && !this.ended && this.hooks.canPlay() && this.hasCarInLot()) {
       this.timeLeft = Math.max(0, this.timeLeft - Math.min(0.25, real));
       if (Math.ceil(this.timeLeft) !== this.lastShown) { this.lastShown = Math.ceil(this.timeLeft); this.showLimits(); }
       if (this.timeLeft <= 0) void this.loseBy('time');
     }
     this.weather?.update(dt);
-    for (const w of this.walkers) {
+    for (let i = 0; i < this.walkers.length; i++) {
+      const w = this.walkers[i];
       w.x += w.dir * w.speed * dt;
       if (w.x > 12) w.dir = -1; else if (w.x < -12) w.dir = 1;
       w.p.root.position.x = w.x;
       w.p.root.rotation.y = w.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
-      const bob = Math.abs(Math.sin(t * 5.5 * w.speed + w.phase));
-      w.p.body.position.y = bob * 0.05; w.p.body.rotation.z = Math.sin(t * 5.5 * w.speed + w.phase) * 0.06;
+      const ph = t * 5.5 * w.speed + w.phase;
+      w.p.body.position.y = Math.abs(Math.sin(ph)) * 0.05; w.p.body.rotation.z = Math.sin(ph) * 0.06;
     }
-    this.pigeons.forEach((p, k) => {
-      if (p.away) return;
-      const hd = p.o.getObjectByName('head')!;
+    for (let k = 0; k < this.pigeons.length; k++) {
+      const p = this.pigeons[k];
+      if (p.away) continue;
       const peck = Math.max(0, Math.sin(t * 3 + k * 1.7)) ** 6;
-      hd.position.set(0.09 + peck * 0.03, 0.13 - peck * 0.08, 0);
-    });
+      p.head.position.set(0.09 + peck * 0.03, 0.13 - peck * 0.08, 0);
+    }
     // Cars waiting in the bays idle: a faint shake and a puff of exhaust now and then.
-    for (const b of this.s.bays) {
+    for (let i = 0; i < this.s.bays.length; i++) {
+      const b = this.s.bays[i];
       if (!b) continue;
       const o = this.cars[b.v];
       o.body.position.x = Math.sin(t * 47 + b.v) * 0.004;
-      if (Math.random() < 0.012) puff(this.group, new THREE.Vector3(0, 0.25, o.length / 2 + 0.1).applyQuaternion(o.root.quaternion).add(o.root.position), 0.35);
+      if (Math.random() < 0.012) puff(this.group, IDLE_V.set(0, 0.25, o.length / 2 + 0.1).applyQuaternion(o.root.quaternion).add(o.root.position), 0.35);
     }
     for (const [i, b] of this.broken) {
       if (t < b.nextPuff) continue;
       b.nextPuff = t + 0.35 + Math.random() * 0.3;
       const o = this.cars[i];
-      const hood = new THREE.Vector3(0, 0.55, -this.cars[i].length * 0.3).applyQuaternion(o.root.quaternion).add(o.root.position);
-      puff(this.group, hood, 0.55);
+      puff(this.group, IDLE_V.set(0, 0.55, -o.length * 0.3).applyQuaternion(o.root.quaternion).add(o.root.position), 0.55);
     }
-    this.queue.forEach((p, k) => {
-      if (!p) return;
+    for (let k = 0; k < this.queue.length; k++) {
+      const p = this.queue[k];
+      if (!p) continue;
       const ph = t * 2.2 + (this.vq + k) * 1.7;
       p.body.position.y = Math.max(0, Math.sin(ph)) * 0.025;
       p.body.rotation.y = Math.sin(ph * 0.31) * 0.35;
-    });
+    }
   }
 
   /** After a loss: the car (still in the lot) the front passenger was waiting for, if any. */
@@ -1253,10 +1275,13 @@ export class Session {
   highlight(i: number) {
     const o = this.cars[i];
     if (!o) return;
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.75, 0.95, 40), new THREE.MeshBasicMaterial({ color: 0xffd34d, transparent: true, depthWrite: false }));
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffd34d, transparent: true, depthWrite: false });
+    const geo = new THREE.RingGeometry(0.75, 0.95, 40);
+    const ring = new THREE.Mesh(geo, mat);
     ring.rotation.x = -Math.PI / 2; ring.position.y = 0.05; ring.scale.set(1, o.length / 1.6, 1);
     o.root.add(ring);
-    void tween(3, (k) => { const p = 1 + 0.15 * Math.sin(k * Math.PI * 8); ring.scale.set(p, (o.length / 1.6) * p, 1); (ring.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - k * 0.3); }, ease.linear).then(() => o.root.remove(ring));
+    void tween(3, (k) => { const p = 1 + 0.15 * Math.sin(k * Math.PI * 8); ring.scale.set(p, (o.length / 1.6) * p, 1); mat.opacity = 0.9 * (1 - k * 0.3); }, ease.linear)
+      .then(() => { o.root.remove(ring); geo.dispose(); mat.dispose(); });
   }
 
   /** Where the camera should look and what it must keep in view. */

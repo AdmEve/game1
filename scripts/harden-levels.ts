@@ -23,7 +23,7 @@ if (process.argv.includes('--merge')) {
   const res: Record<number, Level> = {};
   levels.forEach((l, i) => {
     const n = i + 1;
-    if (n <= 8 || i % of !== part) return;
+    if (n <= 8 || l.intro || i % of !== part) return;
     // Nodes the obvious-move solver has to explore: more means more traps. Capped so the test suite stays quick.
     const goal = l.tag === 'boss' ? 15_000 : l.tag === 'hard' ? 9_000 : n <= 30 ? 150 : n <= 90 ? 1_500 : 5_000;
     const t = Date.now();

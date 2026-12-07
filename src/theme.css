@@ -680,3 +680,21 @@ body.at-home #app canvas { transform: scale(1.08); transition: transform 40s cub
 .says.bad { background: rgba(239, 83, 80, .12); }
 .says b { color: var(--accent); }
 .says.bad b { color: #ff8a80; }
+/* Zero-GPU-cost cinematic edge vignette on phones (when the film post pass is off in lite mode). */
+body.lite::after {
+  content: '';
+  display: block;
+  position: fixed;
+  top: 0; right: 0; bottom: 0; left: 0;
+  pointer-events: none;
+  z-index: 2;
+  background: radial-gradient(ellipse 84% 76% at 50% 48%, rgba(0, 0, 0, 0) 56%, rgba(6, 10, 18, .36) 100%);
+}
+body.lite[data-light="sunset"]::after,
+body.lite[data-light="autumn"]::after {
+  background: radial-gradient(ellipse 84% 76% at 50% 48%, rgba(255, 190, 120, 0) 54%, rgba(28, 12, 8, .38) 100%);
+}
+body.lite[data-light="night"]::after,
+body.lite[data-light="dusk"]::after {
+  background: radial-gradient(ellipse 84% 76% at 50% 48%, rgba(10, 14, 30, 0) 50%, rgba(3, 6, 16, .48) 100%);
+}

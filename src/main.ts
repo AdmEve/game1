@@ -115,19 +115,26 @@ let paceMemory: PaceMemory | null = null;
 try { paceMemory = save.settings.quality === 'auto' ? JSON.parse(localStorage.getItem(PACE_KEY) ?? 'null') : null; } catch { /* no storage */ }
 const pacer = createPacer({
   adaptive: () => save.settings.quality === 'auto' && !debug.has('shot'),
-  onScale: () => setTier(tier),
+  onScale: () => applyResolution(),
   memory: paceMemory,
   remember: (m) => { try { localStorage.setItem(PACE_KEY, JSON.stringify(m)); } catch { /* no storage */ } },
 });
+/** Update only the render pixel ratio (used by the frame-pacing governor without stalling shadows or camera fit). */
+function applyResolution() {
+  if (debug.has('shot')) return;
+  const dpr = window.devicePixelRatio;
+  const ratio = profile.lite ? [1.0, 1.4, 1.8][tier] : [1, 1.5, 2][tier];
+  renderer.setPixelRatio(Math.max(0.5, Math.min(dpr, ratio * pacer.state.scale)));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  post.setSize();
+}
 function setTier(t: number) {
   tier = Math.max(0, Math.min(2, t));
-  const dpr = window.devicePixelRatio;
   if (debug.has('shot')) return;
   // Lite (phones): no film post pass, fewer pixels. Full: the post pass while the device keeps up.
   // Sharp by default (phone screens have 2.5–3 pixels per point; drawing 1.1 of them looked soft), and the governor
   // in 'auto' steps the resolution down only if a phone can't hold its frame rate.
-  const ratio = profile.lite ? [1.0, 1.4, 1.8][tier] : [1, 1.5, 2][tier];
-  renderer.setPixelRatio(Math.max(0.5, Math.min(dpr, ratio * pacer.state.scale)));
+  applyResolution();
   post.enabled = !profile.lite && tier > 0;
   document.body.classList.toggle('lite', !post.enabled);
   const size = tier === 0 ? 512 : mobile || tier === 1 ? 1024 : 2048;
@@ -397,10 +404,11 @@ function pointAt(kind: IntroKind, ms = 2800) {
   mark.querySelector('span')!.textContent = introTitle(kind);
   mark.classList.add('show');
 }
+const PROJ_V3 = new THREE.Vector3(), SWOOP_LOOK = new THREE.Vector3(), PICK_V2 = new THREE.Vector2();
 function updateMark() {
   if (!markAt) return;
   if (performance.now() > markUntil || !session || modalOpen) { mark.classList.remove('show'); markAt = null; return; }
-  const p = markAt.clone().project(camera);
+  const p = PROJ_V3.copy(markAt).project(camera);
   mark.style.transform = `translate(${((p.x + 1) / 2) * window.innerWidth}px, ${((1 - p.y) / 2) * window.innerHeight}px)`;
 }
 
@@ -461,8 +469,9 @@ const camBase = new THREE.Vector3(), camTarget = new THREE.Vector3();
 let lastPlace = '';
 function swoopPose(k: number, startPos: THREE.Vector3, startLook: THREE.Vector3, endPos: THREE.Vector3, endLook: THREE.Vector3) {
   // Rise a little in the middle so the move arcs over the rooftops instead of cutting through them.
-  camera.position.lerpVectors(startPos, endPos, k).add(new THREE.Vector3(0, Math.sin(k * Math.PI) * 3, 0));
-  camera.lookAt(new THREE.Vector3().lerpVectors(startLook, endLook, k));
+  camera.position.lerpVectors(startPos, endPos, k);
+  camera.position.y += Math.sin(k * Math.PI) * 3;
+  camera.lookAt(SWOOP_LOOK.lerpVectors(startLook, endLook, k));
 }
 function landmarkShot() {
   const lm = session!.landmark, v = session!.landmarkView;
@@ -502,7 +511,7 @@ function cancelSwoop() { swoopId++; swooping = false; }
 /** Floating texts still on screen, so two at one spot (cars leaving together) stack instead of printing over each other. */
 const liveFloats: { el: HTMLElement; t: number }[] = [];
 function floatText(text: string, at: THREE.Vector3, kind: 'coin' | 'combo' | 'bad') {
-  const p = at.clone().project(camera);
+  const p = PROJ_V3.copy(at).project(camera);
   floatTextAt(text, kind, ((p.x + 1) / 2) * window.innerWidth, ((1 - p.y) / 2) * window.innerHeight);
 }
 /**
@@ -557,7 +566,7 @@ let down: { x: number; y: number; i: number } | null = null;
 /** The car under a tap: the car body the finger is on (as drawn), or the nearest one for a tap just beside it. */
 function pick(x: number, y: number): number {
   if (!session) return -1;
-  ray.setFromCamera(new THREE.Vector2((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1), camera);
+  ray.setFromCamera(PICK_V2.set((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1), camera);
   return session.pickRay(ray);
 }
 /** Last touch anywhere (the frame rate goes back to full the moment a finger lands). */
@@ -638,7 +647,7 @@ function levelPlan(pick?: number, custom?: Level, ev: EventRun | null = null) {
   // Endless Tehran is played in the places themselves, in turn (game/endless.ts), in each one's own world.
   const place = ev?.kind === 'endless' ? placeOf(ev.i) : null;
   const ch = place ?? (ev ? { ...CHAPTERS[0], light: ev.kind === 'yalda' ? 'night' as const : 'spring' as const, weather: ev.kind === 'yalda' ? 'snow' as const : 'petals' as const } : custom ? unlocked[Math.floor(Date.now() / 864e5) % unlocked.length] : chapterOf(n));
-  const world: WorldOpts = { stop: ch.stop, night: ch.light === 'night' || ch.light === 'dusk', snow: ch.light === 'snow', weather: ch.weather, worldSeed: place ? 100 + place.n : ev ? 9000 + ev.i : custom ? 8000 + ch.n : 100 + ch.n, landmark: ch.landmark, autumn: ch.light === 'autumn', boulevard: ch.n === 2, yalda: ev?.kind === 'yalda', nowruz: ev?.kind === 'nowruz', skins: save.garage.restored, colorblind: save.settings.colorblind };
+  const world: WorldOpts = { stop: ch.stop, night: ch.light === 'night' || ch.light === 'dusk', light: ch.light, snow: ch.light === 'snow', weather: ch.weather, worldSeed: place ? 100 + place.n : ev ? 9000 + ev.i : custom ? 8000 + ch.n : 100 + ch.n, landmark: ch.landmark, autumn: ch.light === 'autumn', boulevard: ch.n === 2, yalda: ev?.kind === 'yalda', nowruz: ev?.kind === 'nowruz', skins: save.garage.restored, colorblind: save.settings.colorblind };
   return { n, level, ch, world, seed: world.worldSeed ?? n + 1 };
 }
 
@@ -1849,7 +1858,9 @@ async function boot() {
     session?.idle(t / 1000);
     applyFlash(session?.weather?.flash ?? 0);
     if (session) {
-      const bays = session.s.bays, used = bays.filter(Boolean).length;
+      const bays = session.s.bays;
+      let used = 0;
+      for (let i = 0; i < bays.length; i++) if (bays[i]) used++;
       setTension(session.s.over ? 0 : Math.max(0, (used - 2) / Math.max(1, bays.length - 2)));
     }
     applyShake(dt);

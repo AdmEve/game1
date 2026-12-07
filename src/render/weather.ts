@@ -74,6 +74,8 @@ function leafSprite(): THREE.Texture {
   return (leafTex = keepTex(new THREE.CanvasTexture(c)));
 }
 
+const LEAF_M = new THREE.Matrix4(), LEAF_Q = new THREE.Quaternion(), LEAF_ONE = new THREE.Vector3(1, 1, 1);
+
 export class Weather {
   readonly object = new THREE.Group();
   private t = 0;
@@ -163,28 +165,44 @@ export class Weather {
   }
   private updateRain(dt: number) {
     const storm = this.kind === 'storm', { x0, x1, z0, z1, y1 } = this.box;
+    const dxBox = x1 - x0, dzBox = z1 - z0;
     const gust = 1 + 0.6 * Math.sin(this.t * 0.45) * Math.sin(this.t * 0.17 + 1);
     const speed = storm ? 26 : 20, slant = (storm ? -7 : -3.5) * gust, len = storm ? 0.9 : 0.75, hw = 0.011;
+    const slantOverSpeed = slant / speed, slantDt = slant * dt, speedDt = speed * dt;
     const p = this.drops, n = this.dropSpeed.length, q = this.rain!.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const qa = q.array as Float32Array;
     for (let i = 0; i < n; i++) {
       const k = i * 3, s = this.dropSpeed[i];
-      let x = p[k] + slant * dt * s, y = p[k + 1] - speed * dt * s, z = p[k + 2];
-      if (y < 0) { y += y1; x = x0 + Math.random() * (x1 - x0); z = z0 + Math.random() * (z1 - z0); }
-      if (x < x0) x += x1 - x0;
+      let x = p[k] + slantDt * s, y = p[k + 1] - speedDt * s, z = p[k + 2];
+      if (y < 0) { y += y1; x = x0 + Math.random() * dxBox; z = z0 + Math.random() * dzBox; }
+      if (x < x0) x += dxBox;
       p[k] = x; p[k + 1] = y; p[k + 2] = z;
       // The tail trails behind along the fall direction (motion blur).
-      const tl = len * s, tx = x - (slant / speed) * tl, ty = y + tl;
-      q.setXYZ(i * 4, x - hw, y, z); q.setXYZ(i * 4 + 1, x + hw, y, z); q.setXYZ(i * 4 + 2, tx - hw, ty, z); q.setXYZ(i * 4 + 3, tx + hw, ty, z);
+      const tl = len * s, tx = x - slantOverSpeed * tl, ty = y + tl;
+      const o = i * 12;
+      qa[o] = x - hw; qa[o + 1] = y; qa[o + 2] = z;
+      qa[o + 3] = x + hw; qa[o + 4] = y; qa[o + 5] = z;
+      qa[o + 6] = tx - hw; qa[o + 7] = ty; qa[o + 8] = z;
+      qa[o + 9] = tx + hw; qa[o + 10] = ty; qa[o + 11] = z;
     }
     q.needsUpdate = true;
     if (this.ripples) {
       const m = this.ripples, pos = m.geometry.getAttribute('position') as THREE.BufferAttribute, col = m.geometry.getAttribute('color') as THREE.BufferAttribute, b = this.rippleBox;
+      const pa = pos.array as Float32Array, ca = col.array as Float32Array;
+      const rdx = b.x1 - b.x0, rdz = b.z1 - b.z0;
       for (let i = 0; i < this.rip.length; i++) {
         const r = this.rip[i]; r.age += dt;
-        if (r.age > r.life) { r.x = b.x0 + Math.random() * (b.x1 - b.x0); r.z = b.z0 + Math.random() * (b.z1 - b.z0); r.age = 0; r.life = 0.35 + Math.random() * 0.3; }
+        if (r.age > r.life) { r.x = b.x0 + Math.random() * rdx; r.z = b.z0 + Math.random() * rdz; r.age = 0; r.life = 0.35 + Math.random() * 0.3; }
         const kk = r.age / r.life, sz = 0.03 + kk * 0.2, a = (1 - kk) * 0.32;
-        pos.setXYZ(i * 4, r.x - sz, 0.17, r.z - sz); pos.setXYZ(i * 4 + 1, r.x + sz, 0.17, r.z - sz); pos.setXYZ(i * 4 + 2, r.x + sz, 0.17, r.z + sz); pos.setXYZ(i * 4 + 3, r.x - sz, 0.17, r.z + sz);
-        for (let v = 0; v < 4; v++) col.setXYZW(i * 4 + v, 0.8, 0.86, 0.95, a);
+        const po = i * 12, co = i * 16;
+        pa[po] = r.x - sz; pa[po + 1] = 0.17; pa[po + 2] = r.z - sz;
+        pa[po + 3] = r.x + sz; pa[po + 4] = 0.17; pa[po + 5] = r.z - sz;
+        pa[po + 6] = r.x + sz; pa[po + 7] = 0.17; pa[po + 8] = r.z + sz;
+        pa[po + 9] = r.x - sz; pa[po + 10] = 0.17; pa[po + 11] = r.z + sz;
+        ca[co] = 0.8; ca[co + 1] = 0.86; ca[co + 2] = 0.95; ca[co + 3] = a;
+        ca[co + 4] = 0.8; ca[co + 5] = 0.86; ca[co + 6] = 0.95; ca[co + 7] = a;
+        ca[co + 8] = 0.8; ca[co + 9] = 0.86; ca[co + 10] = 0.95; ca[co + 11] = a;
+        ca[co + 12] = 0.8; ca[co + 13] = 0.86; ca[co + 14] = 0.95; ca[co + 15] = a;
       }
       pos.needsUpdate = true; col.needsUpdate = true;
     }
@@ -248,14 +266,14 @@ export class Weather {
     this.leaves = im; this.object.add(im);
   }
   private updateLeaves(dt: number) {
-    const im = this.leaves!, m = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), { x0, x1, z0, z1, y1 } = this.box, t = this.t;
+    const im = this.leaves!, { x0, x1, z0, z1, y1 } = this.box, t = this.t;
     for (let i = 0; i < this.leafState.length; i++) {
       const s = this.leafState[i];
       s.p.x += (0.8 + Math.sin(t * 0.7 + s.ph) * 0.9) * dt; s.p.y -= (0.5 + Math.sin(t * 2 + s.ph) * 0.25) * dt; s.p.z += Math.cos(t * 0.5 + s.ph) * 0.5 * dt;
       s.r.x += s.w.x * dt; s.r.y += s.w.y * dt; s.r.z += s.w.z * dt * 0.5;
       if (s.p.y < 0.15) { s.p.y = y1 * 0.6; s.p.x = x0 + Math.random() * (x1 - x0); }
       if (s.p.x > x1) s.p.x = x0; if (s.p.z > z1) s.p.z = z0; if (s.p.z < z0) s.p.z = z1;
-      im.setMatrixAt(i, m.compose(s.p, q.setFromEuler(s.r), one));
+      im.setMatrixAt(i, LEAF_M.compose(s.p, LEAF_Q.setFromEuler(s.r), LEAF_ONE));
     }
     im.instanceMatrix.needsUpdate = true;
   }
@@ -280,10 +298,12 @@ export class Weather {
     for (const b of this.banks) { const tex = (b.material as THREE.MeshBasicMaterial).map!; const [u, v] = b.userData.drift as [number, number]; tex.offset.x += u * dt * 10; tex.offset.y += v * dt * 10; }
     if (this.fireflies) {
       const f = this.fireflies.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const fa = f.array as Float32Array;
       for (let i = 0; i < f.count; i++) {
-        f.setX(i, f.getX(i) + Math.sin(this.t * 0.6 + i) * 0.5 * dt);
-        f.setY(i, 0.9 + (i % 5) * 0.5 + Math.sin(this.t * 0.9 + i * 1.7) * 0.4);
-        f.setZ(i, f.getZ(i) + Math.cos(this.t * 0.5 + i * 0.9) * 0.5 * dt);
+        const o = i * 3;
+        fa[o] += Math.sin(this.t * 0.6 + i) * 0.5 * dt;
+        fa[o + 1] = 0.9 + (i % 5) * 0.5 + Math.sin(this.t * 0.9 + i * 1.7) * 0.4;
+        fa[o + 2] += Math.cos(this.t * 0.5 + i * 0.9) * 0.5 * dt;
       }
       f.needsUpdate = true;
       (this.fireflies.material as THREE.PointsMaterial).opacity = 0.65 + Math.sin(this.t * 2.2) * 0.3;

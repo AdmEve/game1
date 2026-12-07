@@ -200,10 +200,11 @@ for (let i = 0; i < 30; i++) {
 }
 
 // Hard mode: from level 9 on the casual player (who looks three passengers ahead) should lose most of the time,
-// bosses are close to a coin flip for an expert, and every other level from 20 has one bay fewer.
+// bosses are close to a coin flip for an expert, and every other level from 20 has one bay fewer (never on mechanic intros).
 SPECS.forEach((s, i) => {
   const n = i + 1;
   if (n <= 8) return;
+  if (s.intro) { s.target = Math.max(0.35, s.target * 0.65); return; }
   const k = n <= 30 ? 0.55 : n <= 90 ? 0.42 : 0.33;
   s.target = s.tag === 'boss' ? 0.04 : s.tag === 'hard' ? Math.min(s.target, 0.08) : Math.max(0.05, s.target * k);
   s.mix += n <= 30 ? 1 : 2 + Math.floor(n / 60);

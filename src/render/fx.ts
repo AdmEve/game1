@@ -56,17 +56,34 @@ export function puff(parent: THREE.Object3D, at: THREE.Vector3, size = 0.6) {
   }, ease.out).then(() => { if (p.t !== token) return; s.visible = false; s.removeFromParent(); p.busy = false; });
 }
 
+/** Pooled coin sprites: zero allocation or material-rotation contention during rapid departures. */
+const COINS = 30;
+const coinPool: { s: THREE.Sprite; busy: boolean; t: number }[] = [];
+for (let i = 0; i < COINS; i++) {
+  const m = coinMat.clone(); m.userData.keep = true;
+  const s = new THREE.Sprite(m); s.visible = false; s.renderOrder = 20;
+  coinPool.push({ s, busy: false, t: 0 });
+}
+let coinClock = 0;
 export function coinBurst(parent: THREE.Object3D, at: THREE.Vector3, n = 6) {
+  const ax = at.x, ay = at.y, az = at.z;
   for (let i = 0; i < n; i++) {
-    const s = new THREE.Sprite(coinMat); s.renderOrder = 20;
+    let slot = coinPool.find((p) => !p.busy);
+    if (!slot) slot = coinPool.reduce((a, b) => (a.t < b.t ? a : b));
+    const p = slot, s = p.s, token = ++coinClock;
+    p.busy = true; p.t = token;
+    s.removeFromParent();
+    s.visible = true;
     s.scale.setScalar(0.38);
     parent.add(s);
     const a = (i / n) * Math.PI * 2, r = 0.5 + Math.random() * 0.4;
+    const ca = Math.cos(a) * r, sa = Math.sin(a) * r;
     void tween(0.75 + Math.random() * 0.2, (k) => {
-      s.position.set(at.x + Math.cos(a) * r * k, at.y + Math.sin(k * Math.PI) * 1.4 + k * 0.6, at.z + Math.sin(a) * r * k);
+      if (p.t !== token) return;
+      s.position.set(ax + ca * k, ay + Math.sin(k * Math.PI) * 1.4 + k * 0.6, az + sa * k);
       s.material.rotation = k * 6;
       s.scale.setScalar(0.38 * (1 - k * 0.5));
-    }, ease.out).then(() => parent.remove(s));
+    }, ease.out).then(() => { if (p.t !== token) return; s.visible = false; s.removeFromParent(); p.busy = false; });
   }
 }
 
@@ -155,11 +172,10 @@ export function bayWarning(parent: THREE.Object3D, at: THREE.Vector3 | null, w: 
  * the first puff, coin or confetti burst of a level never stalls a frame.
  */
 export function fxWarmObjects(): THREE.Object3D[] {
-  const coin = new THREE.Sprite(coinMat);
   const conf = new THREE.InstancedMesh(confettiGeo, confettiMat, 1);
   conf.setColorAt(0, new THREE.Color(1, 1, 1));
   const r = new THREE.Mesh(ringGeo, ringMat), wm = new THREE.Mesh(ringGeo, warnMat);
-  return [puffPool[0].s, coin, conf, r, wm];
+  return [puffPool[0].s, coinPool[0].s, conf, r, wm];
 }
 
 /**

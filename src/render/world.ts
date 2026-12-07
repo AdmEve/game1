@@ -9,6 +9,7 @@ import { asphalt, bark, bricks as brickSurface, canopy, cobbles, deck, foliageMa
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { CELL, bake } from './fleet';
 import { motorbike } from './mechanics';
+import { profile } from './profile';
 
 export const ROAD = 1.8; // ring road width
 export const CURB = 0.22;
@@ -85,7 +86,7 @@ export function sky(stops: [number, string][] = [[0, '#4b93dd'], [0.5, '#9dcff7'
   }, 1);
 }
 
-export interface WorldOpts { /** Scenery seed shared by a chapter's levels. */ worldSeed?: number; weather?: import('./weather').WeatherKind; stop?: string; night?: boolean; snow?: boolean; landmark?: 'milad' | 'azadi' | 'both' | 'tochal' | 'bazaar' | 'darband' | 'tabiat'; autumn?: boolean; /** «شب یلدا» decorations. */ yalda?: boolean; /** «نوروز» decorations. */ nowruz?: boolean; boulevard?: boolean; /** Restored garage classics that may stand in for sedans. */ skins?: string[]; colorblind?: boolean; }
+export interface WorldOpts { /** Scenery seed shared by a chapter's levels. */ worldSeed?: number; weather?: import('./weather').WeatherKind; stop?: string; night?: boolean; snow?: boolean; light?: import('../game/chapters').Light; landmark?: 'milad' | 'azadi' | 'both' | 'tochal' | 'bazaar' | 'darband' | 'tabiat'; autumn?: boolean; /** «شب یلدا» decorations. */ yalda?: boolean; /** «نوروز» decorations. */ nowruz?: boolean; boulevard?: boolean; /** Restored garage classics that may stand in for sedans. */ skins?: string[]; colorblind?: boolean; }
 
 /** A soft pool of light on the ground (night scenes): an additive radial gradient. */
 let poolTex: THREE.Texture | null = null;
@@ -195,11 +196,22 @@ function shrub(rx: number, ry: number, rz: number, rnd: () => number, snow = fal
   const m = canopy(rx, ry, rz, Math.round(20 + rx * rz * 110), foliageMat(pal, snow ? 13 : autumn ? 12 : 11), rnd, 0.36);
   return m;
 }
-/** The Alborz: a long noise-displaced ridge, rock below and snow on the high ground. */
-function ridge(width: number, depth: number, height: number, seed: number, snowLine = 0.55): THREE.Mesh {
-  const geo = new THREE.PlaneGeometry(width, depth, 220, 30).rotateX(-Math.PI / 2);
+/** Aerial haze tint for the Alborz mountains, matched to each chapter's time of day. */
+const RIDGE_HAZE: Record<string, { rgb: [number, number, number]; amt: number }> = {
+  day: { rgb: [0.58, 0.68, 0.79], amt: 0.44 },
+  spring: { rgb: [0.60, 0.72, 0.82], amt: 0.40 },
+  bazaar: { rgb: [0.79, 0.73, 0.63], amt: 0.46 },
+  sunset: { rgb: [0.80, 0.48, 0.38], amt: 0.50 },
+  autumn: { rgb: [0.78, 0.63, 0.46], amt: 0.46 },
+  snow: { rgb: [0.76, 0.83, 0.89], amt: 0.42 },
+  dusk: { rgb: [0.24, 0.20, 0.40], amt: 0.56 },
+  night: { rgb: [0.05, 0.08, 0.19], amt: 0.66 },
+};
+/** The Alborz: a long noise-displaced ridge, rock below and snow on the high ground, with altitude-graded aerial haze. */
+function ridge(width: number, depth: number, height: number, seed: number, snowLine = 0.55, light = 'day'): THREE.Mesh {
+  const geo = new THREE.PlaneGeometry(width, depth, profile.lite ? 140 : 220, profile.lite ? 20 : 30).rotateX(-Math.PI / 2);
   const p = geo.attributes.position, cols: number[] = [];
-  const rock = new THREE.Color(0x77706a), rock2 = new THREE.Color(0x5b5650), snowC = new THREE.Color(0xf1f4f7), c = new THREE.Color();
+  const rock = new THREE.Color(0x77706a), rock2 = new THREE.Color(0x524c47), snowC = new THREE.Color(0xf4f7fa), c = new THREE.Color();
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), z = p.getZ(i), u = x / width + 0.5, v = z / depth + 0.5;
     let n = 0, amp = 1, f = 3;
@@ -214,13 +226,47 @@ function ridge(width: number, depth: number, height: number, seed: number, snowL
   }
   geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
   geo.computeVertexNormals();
-  // Far beyond the scene fog: it carries its own haze (a blue-grey veil over rock, less over the snow).
-  const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, fog: false }));
-  m.material.onBeforeCompile = (sh) => {
-    sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\ngl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.62, 0.68, 0.76), 0.42);');
+  const hz = RIDGE_HAZE[light] ?? RIDGE_HAZE.day;
+  // Far beyond the scene fog: altitude-graded aerial perspective (thicker valley haze, crisp snow peaks above).
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, fog: false });
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uHaze = { value: new THREE.Vector3(...hz.rgb) };
+    sh.uniforms.uHazeAmt = { value: hz.amt };
+    sh.uniforms.uRidgeH = { value: height };
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vRidgeY;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRidgeY = position.y;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vRidgeY;\nuniform vec3 uHaze;\nuniform float uHazeAmt;\nuniform float uRidgeH;')
+      .replace('#include <dithering_fragment>', '#include <dithering_fragment>\nfloat rH = clamp(vRidgeY / max(uRidgeH, 1.0), 0.0, 1.0);\ngl_FragColor.rgb = mix(gl_FragColor.rgb, uHaze, mix(uHazeAmt, uHazeAmt * 0.48, smoothstep(0.15, 0.85, rH)));');
   };
+  mat.customProgramCacheKey = () => 'alborz-ridge';
+  const m = new THREE.Mesh(geo, mat);
   m.receiveShadow = false;
   return m;
+}
+/** Sculpted rocky peak / valley mountain with organic crags and altitude vertex colors (Tochal & Darband). */
+function sculptedMountain(r: number, h: number, seed: number, lowHex: number, midHex: number, topHex: number, topLine: number): THREE.Mesh {
+  const segR = profile.lite ? 14 : 22, segH = profile.lite ? 7 : 10;
+  const geo = new THREE.ConeGeometry(r, h, segR, segH, true);
+  const p = geo.attributes.position, cols: number[] = [];
+  const cLow = new THREE.Color(lowHex), cMid = new THREE.Color(midHex), cTop = new THREE.Color(topHex), c = new THREE.Color();
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const t = Math.max(0, Math.min(1, (y + h / 2) / h));
+    const ang = Math.atan2(z, x);
+    const n1 = vnoise(ang * 2.2 + seed, t * 4.0, 999, seed) - 0.5;
+    const n2 = vnoise(ang * 5.1 + seed * 3, t * 9.0, 999, seed + 17) - 0.5;
+    const disp = 1 + (n1 * 0.34 + n2 * 0.14) * (1 - t * 0.65);
+    p.setXYZ(i, x * disp, y + n1 * h * 0.06 * (1 - t), z * disp);
+    c.copy(cLow).lerp(cMid, Math.min(1, t * 1.4 + n1 * 0.35));
+    const snowEdge = topLine + n1 * 0.22;
+    if (t > snowEdge) c.lerp(cTop, Math.min(1, (t - snowEdge) * 5.5));
+    cols.push(c.r, c.g, c.b);
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+  geo.computeVertexNormals();
+  return new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, flatShading: true }));
 }
 
 /** Tehran roofs are sealed with silver «ایزوگام» rolls: a shared texture. */
@@ -279,17 +325,20 @@ function apartment(w: number, floors: number, tone: string, style: Style, rnd: (
   const g = new THREE.Group();
   const glow: [number, number, number, number, string][] = [];
   const fh = 0.62, h = floors * fh + 0.3, d = 1.8;
-  const W = 384, FH = 96, cols = w > 2.8 ? 4 : 3;
+  const W = profile.lite ? 256 : 384, FH = profile.lite ? 64 : 96, cols = w > 2.8 ? 4 : 3;
   const facade = canvasTex(W, FH * floors, (c) => {
     // The wall (brick courses or travertine slabs) is painted once per tone and stamped floor by floor.
     const tile = wallTile(tone, style, W, FH);
+    const sc = W / 384;
     for (let f = 0; f < floors; f++) c.drawImage(tile, 0, f * FH);
+    c.save(); c.scale(sc, sc);
+    const BW = 384, BFH = 96;
     for (let f = 0; f < floors; f++) {
-      const y = f * FH;
+      const y = f * BFH;
       if (f === floors - 1) {
         // Ground floor: two shop fronts with rolling shutters or lit windows, and a sign band.
         for (let k = 0; k < 2; k++) {
-          const x = 16 + k * (W / 2), sw = W / 2 - 32;
+          const x = 16 + k * (BW / 2), sw = BW / 2 - 32;
           const open = rnd() < 0.7;
           c.fillStyle = '#2a2f36'; c.fillRect(x, y + 30, sw, 62);
           if (open) {
@@ -307,7 +356,7 @@ function apartment(w: number, floors: number, tone: string, style: Style, rnd: (
         }
       } else {
         for (let k = 0; k < cols; k++) {
-          const cw = W / cols, x = k * cw + cw * 0.14, ww = cw * 0.72;
+          const cw = BW / cols, x = k * cw + cw * 0.14, ww = cw * 0.72;
           // Stone surround and sill.
           c.fillStyle = style === 'brick' ? '#efe6d4' : 'rgba(255,255,255,.55)';
           c.fillRect(x - 5, y + 14, ww + 10, 62);
@@ -323,6 +372,7 @@ function apartment(w: number, floors: number, tone: string, style: Style, rnd: (
         }
       }
     }
+    c.restore();
   });
   facade.wrapS = facade.wrapT = THREE.ClampToEdgeWrapping;
   // Bare cement side walls: most Tehran blocks are only finished on the street side.
@@ -330,7 +380,8 @@ function apartment(w: number, floors: number, tone: string, style: Style, rnd: (
   const roof = snow ? std(0xf4f8fb, { roughness: 0.9 }) : std(0xffffff, { map: isogamTex(), roughness: 0.45, metalness: 0.35 });
   const front = std(0xffffff, { map: facade, roughness: 0.8 });
   if (night) {
-    const glowTex = canvasTex(W, FH * floors, (c) => { c.fillStyle = '#000'; c.fillRect(0, 0, W, FH * floors); for (const [x, y, ww, hh, col] of glow) { c.fillStyle = col; c.fillRect(x, y, ww, hh); } });
+    const sc = W / 384;
+    const glowTex = canvasTex(W, FH * floors, (c) => { c.fillStyle = '#000'; c.fillRect(0, 0, W, FH * floors); c.save(); c.scale(sc, sc); for (const [x, y, ww, hh, col] of glow) { c.fillStyle = col; c.fillRect(x, y, ww, hh); } c.restore(); });
     glowTex.wrapS = glowTex.wrapT = THREE.ClampToEdgeWrapping;
     front.emissiveMap = glowTex; front.emissive = new THREE.Color(0xffffff); front.emissiveIntensity = 1.7;
   }
@@ -772,7 +823,7 @@ function cityTextures() {
   return (cityTex = { wall: keepTex(mk(wall)), lit: keepTex(mk(lit)) });
 }
 function cityscape(L: Layout, rnd: () => number, opts: WorldOpts, avoid: [number, number, number][], sight?: THREE.Vector3): THREE.Group {
-  const { wall, lit } = cityTextures(), night = !!opts.night;
+  const { wall, lit } = cityTextures(), night = !!opts.night || opts.light === 'dusk';
   const mat = new THREE.MeshStandardMaterial({ map: wall, roughness: 0.85, emissive: night ? 0xffffff : 0x000000, emissiveMap: lit, emissiveIntensity: night ? 1.6 : 0 });
   // One floor is 0.62 tall and one window bay about 0.7 wide, wherever the face is.
   mat.onBeforeCompile = (sh) => {
@@ -850,7 +901,9 @@ export function buildWorld(w: number, h: number, bays: number, seed = 1, opts: W
 }
 /** The world built in steps: each `yield` is a point where a loading screen can let a frame through. */
 export function* buildWorldSteps(w: number, h: number, bays: number, seed = 1, opts: WorldOpts = {}): Generator<void, World> {
-  const night = !!opts.night, snow = !!opts.snow;
+  const night = !!opts.night, dusk = opts.light === 'dusk', snow = !!opts.snow;
+  const lit = night || dusk;
+  const lightName = opts.light ?? (night ? 'night' : snow ? 'snow' : opts.autumn ? 'autumn' : 'day');
   let s = seed;
   const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
   const L = layout(w, h, bays);
@@ -882,9 +935,16 @@ export function* buildWorldSteps(w: number, h: number, bays: number, seed = 1, o
   add(plane(80, ROAD + 0.04, surfaceMat(road, [16, ROAD / 5]), 0, 0.003, L.exitZ));
   for (let x = -40; x < 40; x += 1.5) add(plane(0.7, 0.07, yellow, x, 0.011, L.exitZ));
 
-  // The lot: a raised slab with a curb and painted bays.
+  // The lot: a raised slab with a curb, a subtle ambient-occlusion shadow border and painted bays.
   const curbMat = surfaceMat(pavingSurface(31, 1), [1, 1], { color: 0xc9ccd0 });
-  add(box(L.lotW + 2 * CURB, 0.12, L.lotH + 2 * CURB, curbMat, cx, LOT_Y - 0.077, lotCZ, 0.04)).castShadow = false;
+  const lotOuterW = L.lotW + 2 * CURB, lotOuterH = L.lotH + 2 * CURB;
+  add(box(lotOuterW, 0.12, lotOuterH, curbMat, cx, LOT_Y - 0.077, lotCZ, 0.04)).castShadow = false;
+  // Contact-AO skirts where the raised lot slab meets the asphalt ring road (gives crisp miniature-diorama depth).
+  const aoMat = new THREE.MeshBasicMaterial({ color: 0x090c12, transparent: true, opacity: 0.28, depthWrite: false });
+  add(plane(lotOuterW + 0.34, 0.18, aoMat, cx, 0.009, -CURB - 0.08));
+  add(plane(lotOuterW + 0.34, 0.18, aoMat, cx, 0.009, L.lotH + CURB + 0.08));
+  add(plane(0.18, lotOuterH + 0.02, aoMat, -lotOuterW / 2 - 0.08, 0.009, lotCZ));
+  add(plane(0.18, lotOuterH + 0.02, aoMat, lotOuterW / 2 + 0.08, 0.009, lotCZ));
   // Every chapter parks on its own ground: courtyard brick in the bazaar, cobbles in Darband, a concrete deck
   // by Tabiat bridge and the tower, stone slabs on Azadi square, asphalt elsewhere.
   const ground = opts.landmark === 'bazaar' ? surfaceMat(brickSurface(), [L.lotW / 2.6, L.lotH / 2.6])
@@ -914,10 +974,17 @@ export function* buildWorldSteps(w: number, h: number, bays: number, seed = 1, o
     const cap = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 8), std(0xff5a3c, { emissive: 0xff3b1a, emissiveIntensity: 0.35 })); cap.position.set(bx3, LOT_Y + 0.52, bz3); add(cap);
   }
   yield;
-  // Pickup bays: a darker strip with white separators and numbered pavement.
+  // Pickup bays: a darker strip with white separators and subtle painted stall pads.
   const stripW = L.bayX.length * BAY_W * 1.06 + 0.6;
   add(plane(stripW, BAY_D + 0.2, surfaceMat(asphalt(0.8, 9), [stripW / 5, 0.5]), 0, 0.006, L.bayZ));
   for (let i = 0; i <= L.bayX.length; i++) add(plane(0.06, BAY_D, whiteLine, (i - L.bayX.length / 2) * BAY_W * 1.06, 0.014, L.bayZ));
+  const bayMarkTex = shared('bay-mark', () => canvasTex(128, 128, (c) => {
+    c.strokeStyle = 'rgba(230,228,218,0.42)'; c.lineWidth = 8; c.lineCap = 'round'; c.lineJoin = 'round';
+    c.beginPath(); c.moveTo(32, 76); c.lineTo(64, 44); c.lineTo(96, 76); c.stroke();
+    c.fillStyle = 'rgba(245,190,45,0.22)'; c.fillRect(24, 102, 80, 12);
+  }));
+  const bayMarkMat = new THREE.MeshBasicMaterial({ map: bayMarkTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+  for (const bx of L.bayX) add(plane(BAY_W * 0.72, BAY_W * 0.72, bayMarkMat, bx, 0.015, L.bayZ + 0.15));
   // Sidewalk with its curb, then the city.
   const walkD = 2.2;
   add(box(80, 0.18, walkD, surfaceMat(pavingSurface(), [80 / 2.4, walkD / 2.4]), 0, 0.09, L.walkZ - 0.1));
@@ -982,7 +1049,7 @@ export function* buildWorldSteps(w: number, h: number, bays: number, seed = 1, o
   for (let x = -24, i = 0; x < 24 && !darband; i++) {
     const bw = 2.6 + rnd() * 2, floors = 4 + Math.floor(rnd() * 4);
     const [tone, style] = facadeOf(i + 3);
-    const b = apartment(bw, floors, tone, style, rnd, night, snow);
+    const b = apartment(bw, floors, tone, style, rnd, lit, snow);
     b.position.set(x + bw / 2, 0, L.walkZ - (tabiat ? 21 : 9) - rnd() * 2); add(b);
     x += bw + 0.4;
   }
@@ -1033,7 +1100,7 @@ export function* buildWorldSteps(w: number, h: number, bays: number, seed = 1, o
       const r0 = 0.32 + rnd() * 0.22, m = shrub(r0, r0 * 0.7, r0, rnd, snow, !!opts.autumn); void bush;
       m.position.set(-18 + rnd() * 36, 0.25, pathZ - 1.4 - rnd() * 5); add(m);
     }
-    for (const x of [-9, 9]) { const l = streetLamp(night); l.position.set(x + 0.9, 0.04, pathZ - 0.9); add(l); }
+    for (const x of [-9, 9]) { const l = streetLamp(lit); l.position.set(x + 0.9, 0.04, pathZ - 0.9); add(l); }
   }
   const lm = opts.landmark ?? 'both';
   const milad = miladTower();
@@ -1047,11 +1114,12 @@ export function* buildWorldSteps(w: number, h: number, bays: number, seed = 1, o
   if (lm === 'tabiat') azadi.visible = false;
   if (lm === 'darband') {
     azadi.visible = false;
-    // The valley closes in: steep autumn slopes on both sides, the peaks behind.
-    const slope = [0x8a6a3e, 0x9c6b2f, 0x7a5a35, 0xa57a3c];
+    // The valley closes in: sculpted autumn mountain slopes on both sides, the peaks behind.
+    const slopeLow = [0x6e5332, 0x7c5526, 0x62492c, 0x856030];
+    const slopeMid = [0x9e7138, 0xb2732d, 0x8a6437, 0xb8853e];
     for (let k = 0; k < 9; k++) {
-      const hh = 9 + rnd() * 8, rr = 7 + rnd() * 4;
-      const m = new THREE.Mesh(new THREE.ConeGeometry(rr, hh, 7), std(slope[k % 4], { roughness: 1, flatShading: true }));
+      const hh = 9.5 + rnd() * 8, rr = 7.5 + rnd() * 4;
+      const m = sculptedMountain(rr, hh, seed + k * 19, slopeLow[k % 4], slopeMid[k % 4], 0xc9b8a3, 0.78);
       m.position.set(-28 + k * 7 + rnd() * 2, hh / 2 - 0.5, L.walkZ - 18 - rnd() * 6); g.add(m);
       for (let j = 0; j < 5; j++) {
         const tr = chenar(1.4 + rnd(), false, true);
@@ -1062,11 +1130,11 @@ export function* buildWorldSteps(w: number, h: number, bays: number, seed = 1, o
     }
   }
   if (lm === 'tochal') {
-    // Tochal: a big snowy peak with the cable car climbing to it.
-    const peak = new THREE.Mesh(new THREE.ConeGeometry(18, 26, 9), std(0x9fb3c8, { roughness: 1, flatShading: true }));
+    // Tochal: a sculpted alpine peak with windswept snow ridges and the cable car climbing to it.
+    const peak = sculptedMountain(20, 27, seed + 41, 0x6c7c8e, 0x9ab0c4, 0xf6f9fc, 0.42);
     peak.position.set(6, 13, L.walkZ - 34); g.add(peak);
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(10, 14.5, 9), std(0xffffff, { roughness: 0.9, flatShading: true }));
-    cap.position.set(6, 19.6, L.walkZ - 34); g.add(cap);
+    const shoulder = sculptedMountain(14, 17, seed + 73, 0x637384, 0x8fa4b8, 0xf2f6fa, 0.48);
+    shoulder.position.set(-10, 8.2, L.walkZ - 32); g.add(shoulder);
     const a = new THREE.Vector3(-9, 0, L.walkZ - 12), b = new THREE.Vector3(4, 21, L.walkZ - 31);
     const towerMat = std(0x64748b, { metalness: 0.6, roughness: 0.4 });
     for (let k = 0; k <= 3; k++) {
@@ -1094,21 +1162,22 @@ export function* buildWorldSteps(w: number, h: number, bays: number, seed = 1, o
       m.scale.set(1.4, 0.45, 1); m.position.set(side * (L.lotW / 2 + CURB + ROAD + 0.4 + rnd() * 0.4), 0.05, z); g.add(m);
     }
   }
-  if (night) {
-    // Floodlit monuments and pools of lamplight.
-    const flood = (o: THREE.Object3D, r: number) => { const p = lightPool(r, 0x9fc4ff, 0.5); p.position.set(o.position.x, 0.05, o.position.z + 1); g.add(p); };
-    flood(azadi, lm === 'azadi' ? 9 : 5); flood(milad, 4);
-    azadi.traverse((m) => { const mm = m as THREE.Mesh; if (mm.isMesh) { const mat = (mm.material as THREE.MeshStandardMaterial).clone(); mat.emissive = new THREE.Color(0x7fa6ff); mat.emissiveIntensity = 0.35; mm.material = mat; } });
-    milad.traverse((m) => { const mm = m as THREE.Mesh; if (mm.isMesh) { const mat = (mm.material as THREE.MeshStandardMaterial).clone(); mat.emissive = new THREE.Color(0xc9a3ff); mat.emissiveIntensity = 0.45; mm.material = mat; } });
+  if (lit) {
+    // Floodlit monuments and pools of lamplight (night & dusk).
+    const k = night ? 1 : 0.65;
+    const flood = (o: THREE.Object3D, r: number) => { const p = lightPool(r, 0x9fc4ff, 0.5 * k); p.position.set(o.position.x, 0.05, o.position.z + 1); g.add(p); };
+    flood(azadi, lm === 'azadi' ? 9 : 5); flood(milad, 4.5);
+    azadi.traverse((m) => { const mm = m as THREE.Mesh; if (mm.isMesh) { const mat = (mm.material as THREE.MeshStandardMaterial).clone(); mat.emissive = new THREE.Color(0x7fa6ff); mat.emissiveIntensity = 0.35 * k; mm.material = mat; } });
+    milad.traverse((m) => { const mm = m as THREE.Mesh; if (mm.isMesh) { const mat = (mm.material as THREE.MeshStandardMaterial).clone(); mat.emissive = new THREE.Color(dusk ? 0xffb88c : 0xc9a3ff); mat.emissiveIntensity = 0.48 * k; mm.material = mat; } });
   }
-  // The Alborz behind the city (added after baking: it keeps its own vertex colors and aerial haze).
-  const alborz = ridge(380, 70, 40, (seed % 97) + 3, snow ? 0.2 : 0.45); alborz.position.set(4, -1, L.walkZ - 160);
+  // The Alborz behind the city (added after baking: it keeps its own vertex colors and chapter-matched aerial haze).
+  const alborz = ridge(380, 70, 40, (seed % 97) + 3, snow ? 0.2 : 0.45, lightName); alborz.position.set(4, -1, L.walkZ - 160);
   yield;
   // Street lamps along the sidewalk, bikes by the kiosk, a traffic light at the crossing.
   for (let x = -15; x <= 15; x += 4.2) {
     if (Math.abs(x - shelter.position.x) < 1.6) continue;
-    const l = streetLamp(night); l.position.set(x + 1.3, 0.18, L.walkZ - 0.75); l.rotation.y = -Math.PI / 2; add(l);
-    if (night) { const p = lightPool(2.2, 0xffd9a0, 0.75); p.position.set(x + 1.3, 0.2, L.walkZ - 0.15); g.add(p); }
+    const l = streetLamp(lit); l.position.set(x + 1.3, 0.18, L.walkZ - 0.75); l.rotation.y = -Math.PI / 2; add(l);
+    if (lit) { const p = lightPool(2.2, 0xffd9a0, night ? 0.75 : 0.42); p.position.set(x + 1.3, 0.2, L.walkZ - 0.15); g.add(p); }
   }
   [[0xb91c1c, 0], [0x1d4ed8, 0.55], [0x111827, 1.1]].forEach(([c, dx]) => {
     const m = motorbike(c); m.position.set(kiosk.position.x - 1.3 - dx, 0.18, L.walkZ + 0.15); m.rotation.y = Math.PI / 2 + 0.25; add(m);

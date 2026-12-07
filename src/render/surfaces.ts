@@ -73,6 +73,25 @@ function rgb(size: number, f: (i: number, x: number, y: number) => [number, numb
   g.putImageData(img, 0, 0);
   return { c, g };
 }
+/**
+ * On phones (`profile.lite`), runtime normal maps are skipped to save per-pixel GPU cost; baking a subtle
+ * directional micro-relief from the height field into the albedo preserves tactile grain and mortar depth for free.
+ */
+function bakeRelief(c: HTMLCanvasElement, h: Float32Array, size: number, strength = 0.24) {
+  if (!profile.lite) return;
+  const g = c.getContext('2d')!, img = g.getImageData(0, 0, size, size), d = img.data;
+  const mask = size - 1, pow2 = (size & mask) === 0;
+  const at = pow2
+    ? (x: number, y: number) => h[((y & mask) * size) + (x & mask)]
+    : (x: number, y: number) => h[(((y + size) % size) * size) + ((x + size) % size)];
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const slope = (at(x + 1, y) - at(x - 1, y) + at(x, y + 1) - at(x, y - 1)) * strength;
+    const k = Math.max(0.76, Math.min(1.24, 1 + slope));
+    const i = (y * size + x) * 4;
+    d[i] = Math.min(255, d[i] * k); d[i + 1] = Math.min(255, d[i + 1] * k); d[i + 2] = Math.min(255, d[i + 2] * k);
+  }
+  g.putImageData(img, 0, 0);
+}
 
 export interface Surface { map: THREE.Texture; normalMap: THREE.Texture; roughnessMap: THREE.Texture; }
 const cache = new Map<string, Surface>();
@@ -122,7 +141,9 @@ export function asphalt(tone = 1, seed = 3, snow = false): Surface {
       }
       g.putImageData(img, 0, 0);
     }
-    return { map: tex(c, true), normalMap: normalFrom(height, S, 3), roughnessMap: grey(rough, S) };
+    bakeRelief(c, height, S, 0.28);
+    const map = tex(c, true);
+    return { map, normalMap: profile.lite ? map : normalFrom(height, S, 3), roughnessMap: grey(rough, S) };
   });
 }
 
@@ -139,26 +160,30 @@ export function grass(kind: 'green' | 'dry' | 'snow' = 'green', seed = 11): Surf
     });
     const h = new Float32Array(S * S); for (let i = 0; i < h.length; i++) h[i] = blades[i] * 0.6 + clump[i] * 0.4;
     const r = new Float32Array(S * S); for (let i = 0; i < r.length; i++) r[i] = kind === 'snow' ? 0.7 + blades[i] * 0.2 : 0.85 + blades[i] * 0.15;
-    return { map: tex(c, true), normalMap: normalFrom(h, S, 5), roughnessMap: grey(r, S) };
+    bakeRelief(c, h, S, 0.2);
+    const map = tex(c, true);
+    return { map, normalMap: profile.lite ? map : normalFrom(h, S, 5), roughnessMap: grey(r, S) };
   });
 }
 
 /** Square concrete sidewalk slabs with chipped joints and grime. */
 export function paving(seed = 21, tile = 4): Surface {
   return once('paving' + seed + tile, () => {
-    const S = 512, cell = S / tile;
+    const S = profile.lite ? 256 : 512, cell = S / tile, sc = S / 512;
     const big = fbm(S, 6, 3, seed), grain = fbm(S, 128, 1, seed + 2);
     const tint = Array.from({ length: tile * tile }, () => 0.9 + Math.random() * 0.14);
     const h = new Float32Array(S * S);
     const { c } = rgb(S, (i, x, y) => {
-      const jx = Math.min(x % cell, cell - (x % cell)), jy = Math.min(y % cell, cell - (y % cell)), j = Math.min(jx, jy);
+      const jx = Math.min(x % cell, cell - (x % cell)), jy = Math.min(y % cell, cell - (y % cell)), j = Math.min(jx, jy) / sc;
       const joint = j < 2.5 ? 0.55 + j * 0.12 : 1;
       h[i] = (j < 3 ? j / 3 : 1) * 0.8 + grain[i] * 0.2;
       const t = tint[Math.floor(y / cell) * tile + Math.floor(x / cell)], v = (0.62 + big[i] * 0.12 + grain[i] * 0.08) * t * joint;
       return [v * 255, v * 247, v * 232];
     });
     const r = new Float32Array(S * S); for (let i = 0; i < r.length; i++) r[i] = 0.82 + grain[i] * 0.16;
-    return { map: tex(c, true), normalMap: normalFrom(h, S, 4), roughnessMap: grey(r, S) };
+    bakeRelief(c, h, S, 0.26);
+    const map = tex(c, true);
+    return { map, normalMap: profile.lite ? map : normalFrom(h, S, 4), roughnessMap: grey(r, S) };
   });
 }
 
@@ -298,46 +323,52 @@ function units(key: string, S: number, cellOf: (x: number, y: number) => { id: n
       const p = palette[Math.abs(id * 7919 + seed) % palette.length], k = (0.82 + ((id * 2654435761) >>> 0) % 1000 / 1000 * 0.3) * (0.85 + big[i] * 0.25) * (0.92 + grain[i] * 0.16) * (0.75 + bevel * 0.25);
       return [p[0] * k, p[1] * k, p[2] * k];
     });
-    return { map: tex(c, true), normalMap: normalFrom(h, S, 5), roughnessMap: grey(r, S) };
+    bakeRelief(c, h, S, 0.3);
+    const map = tex(c, true);
+    return { map, normalMap: profile.lite ? map : normalFrom(h, S, 5), roughnessMap: grey(r, S) };
   });
 }
 /** Old-Tehran clay brick in a running bond (the bazaar courtyards). */
 export function bricks(): Surface {
-  const S = 512, bw = 64, bh = 24;
+  const S = profile.lite ? 256 : 512, sc = S / 512, bw = 64 * sc, bh = 24 * sc;
   return units('bricks', S, (x, y) => {
     const row = Math.floor(y / bh), off = row % 2 ? bw / 2 : 0, col = Math.floor((x + off) / bw);
     const ex = Math.min((x + off) % bw, bw - ((x + off) % bw)), ey = Math.min(y % bh, bh - (y % bh));
-    return { id: row * 97 + col, edge: Math.min(ex, ey) };
+    return { id: row * 97 + col, edge: Math.min(ex, ey) / sc };
   }, [[168, 92, 60], [156, 82, 54], [182, 106, 70], [140, 74, 50], [176, 98, 66]], [196, 182, 160], 61, 0.88);
 }
 /** Mountain-village cobbles (Darband): irregular rounded stones from a jittered Voronoi grid. */
 export function cobbles(): Surface {
-  const S = 512, n = 12, cell = S / n;
-  const pts: [number, number][] = [];
+  const S = profile.lite ? 256 : 512, sc = S / 512, n = 12, cell = S / n;
+  const pts = new Float32Array(n * n * 2);
   let sd = 9; const rr = () => ((sd = (sd * 16807) % 2147483647) / 2147483647);
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) pts.push([(i + 0.2 + rr() * 0.6) * cell, (j + 0.2 + rr() * 0.6) * cell]);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const o = (j * n + i) * 2;
+    pts[o] = (i + 0.2 + rr() * 0.6) * cell; pts[o + 1] = (j + 0.2 + rr() * 0.6) * cell;
+  }
   return units('cobbles', S, (x, y) => {
     const ci = Math.floor(x / cell), cj = Math.floor(y / cell);
     let d1 = 1e9, d2 = 1e9, id = 0;
     for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
-      const ii = (ci + di + n) % n, jj = (cj + dj + n) % n, p = pts[jj * n + ii];
-      const px = p[0] + (ci + di - ii) * cell, py = p[1] + (cj + dj - jj) * cell, d = Math.hypot(x - px, y - py);
+      const ii = (ci + di + n) % n, jj = (cj + dj + n) % n, o = (jj * n + ii) * 2;
+      const dx = x - (pts[o] + (ci + di - ii) * cell), dy = y - (pts[o + 1] + (cj + dj - jj) * cell);
+      const d = dx * dx + dy * dy;
       if (d < d1) { d2 = d1; d1 = d; id = jj * n + ii; } else if (d < d2) d2 = d;
     }
-    return { id, edge: (d2 - d1) * 0.9 };
+    return { id, edge: (Math.sqrt(d2) - Math.sqrt(d1)) * (0.9 / sc) };
   }, [[128, 122, 112], [112, 106, 98], [146, 138, 124], [98, 94, 88], [136, 126, 110]], [70, 64, 56], 67, 0.8);
 }
 /** A modern concrete deck: big slabs, saw-cut joints, a few rust and tyre stains (Tabiat, Milad). */
 export function deck(): Surface {
-  const S = 512, cell = 128;
-  return units('deck', S, (x, y) => ({ id: Math.floor(y / cell) * 7 + Math.floor(x / cell), edge: Math.min(x % cell, cell - (x % cell), y % cell, cell - (y % cell)) * 1.6 }),
+  const S = profile.lite ? 256 : 512, sc = S / 512, cell = 128 * sc;
+  return units('deck', S, (x, y) => ({ id: Math.floor(y / cell) * 7 + Math.floor(x / cell), edge: Math.min(x % cell, cell - (x % cell), y % cell, cell - (y % cell)) * (1.6 / sc) }),
     [[178, 176, 170], [170, 168, 162], [186, 183, 176]], [92, 90, 86], 71, 0.82);
 }
 /** Large stone plaza tiles (Azadi square). */
 export function plaza(): Surface {
-  const S = 512, w = 128, hgt = 64;
+  const S = profile.lite ? 256 : 512, sc = S / 512, w = 128 * sc, hgt = 64 * sc;
   return units('plaza', S, (x, y) => {
     const row = Math.floor(y / hgt), off = row % 2 ? w / 3 : 0;
-    return { id: row * 31 + Math.floor((x + off) / w), edge: Math.min((x + off) % w, w - ((x + off) % w), y % hgt, hgt - (y % hgt)) };
+    return { id: row * 31 + Math.floor((x + off) / w), edge: Math.min((x + off) % w, w - ((x + off) % w), y % hgt, hgt - (y % hgt)) / sc };
   }, [[196, 186, 168], [204, 194, 176], [186, 176, 160], [210, 200, 184]], [120, 112, 100], 73, 0.7);
 }

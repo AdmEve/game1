@@ -192,7 +192,12 @@ function carAhead(me: Driver, priority = false): Driver | null {
     // On my route a little further on (this follows bends and sees cars merging in)… The other car is
     // a body about 2.2 long, so measure to the line from its nose to its tail, not to its centre.
     const hx = o.heading.x * BODY, hz = o.heading.z * BODY;
-    let hit = me.look.some((p) => segDist(p.x, p.z, ox - hx, oz - hz, ox + hx, oz + hz) < 0.9);
+    const ax = ox - hx, az = oz - hz, bx = ox + hx, bz = oz + hz;
+    let hit = false;
+    for (let k = 0; k < me.look.length; k++) {
+      const lp = me.look[k];
+      if (segDist(lp.x, lp.z, ax, az, bx, bz) < 0.9) { hit = true; break; }
+    }
     if (!hit) {
       // …or straight ahead in my lane.
       const dx = ox - me.base.x, dz = oz - me.base.z, d = Math.hypot(dx, dz);
@@ -288,9 +293,10 @@ export function drive(root: THREE.Object3D, body: THREE.Object3D, path: THREE.Cu
     const reach = 0.5 + v * 0.14;
     for (let k = 0; k < me.look.length; k++) path.getPointAt(Math.min(1, (s + 1.3 + k * reach) / L), me.look[k]);
     // Pull out past a car parked in the lane when the other lane is clear; pull back in once past it.
+    let firstAhead: Driver | null | undefined;
     if (me.overtaking) me.overtaking = parkedAlongside(me);
-    else { const a = carAhead(me); if (a?.passable && !oncoming(me)) me.overtaking = true; }
-    const blocked = carAhead(me, o.priority), ahead = gaveUp ? null : blocked;
+    else { firstAhead = carAhead(me); if (firstAhead?.passable && !oncoming(me)) { me.overtaking = true; firstAhead = undefined; } }
+    const blocked = !o.priority && firstAhead !== undefined ? firstAhead : carAhead(me, o.priority), ahead = gaveUp ? null : blocked;
     // A car that gave up waiting steers round whatever is still in its way instead of through it.
     // Back in lane before the end of the leg (a car must not stop half in the other lane and jump back later).
     const wantOut = (me.overtaking || (gaveUp && blocked)) && L - s > 1.2 + v * 0.45;

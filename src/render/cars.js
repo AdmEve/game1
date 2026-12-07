@@ -159,17 +159,17 @@ const tex = (w, h, draw) => {
 // Phones (lite profile) get standard materials: no clearcoat lobe, the same look at play distance.
 const Phys = (o) => (profile.lite ? new THREE.MeshStandardMaterial(Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith('clearcoat') && !k.startsWith('sheen')))) : new THREE.MeshPhysicalMaterial(o));
 export const M = {
-  glass: Phys({ color: 0x0d1620, roughness: 0.04, metalness: 0.1, transparent: true, opacity: 0.78, clearcoat: 1, envMapIntensity: 1.6 }),
-  glassDark: Phys({ color: 0x101a24, roughness: 0.04, metalness: 0.2, clearcoat: 1, envMapIntensity: 1.8 }),
+  glass: Phys({ color: 0x0d1620, roughness: 0.035, metalness: 0.14, transparent: true, opacity: 0.8, clearcoat: 1, envMapIntensity: 1.9 }),
+  glassDark: Phys({ color: 0x101a24, roughness: 0.035, metalness: 0.24, clearcoat: 1, envMapIntensity: 2.0 }),
   trim: new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.55 }),
   plastic: new THREE.MeshStandardMaterial({ color: 0x24272b, roughness: 0.7 }),
   under: new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.9 }),
-  chrome: new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1, roughness: 0.08 }),
-  steel: new THREE.MeshStandardMaterial({ color: 0x9aa1a8, metalness: 0.85, roughness: 0.32 }),
-  tire: new THREE.MeshStandardMaterial({ color: 0x1a1b1d, roughness: 0.88 }),
-  lens: Phys({ color: 0xf4f7fb, roughness: 0.05, clearcoat: 1, emissive: 0xfff3d6, emissiveIntensity: 0.35 }),
-  amber: Phys({ color: 0xff9a1a, roughness: 0.1, clearcoat: 1, emissive: 0xff7a00, emissiveIntensity: 0.25 }),
-  red: Phys({ color: 0xc8101c, roughness: 0.1, clearcoat: 1, emissive: 0x8a0008, emissiveIntensity: 0.35 }),
+  chrome: new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1, roughness: 0.06, envMapIntensity: 1.4 }),
+  steel: new THREE.MeshStandardMaterial({ color: 0x9aa1a8, metalness: 0.85, roughness: 0.3 }),
+  tire: new THREE.MeshStandardMaterial({ color: 0x18191c, roughness: 0.88 }),
+  lens: Phys({ color: 0xf4f7fb, roughness: 0.05, clearcoat: 1, emissive: 0xfff3d6, emissiveIntensity: 0.38 }),
+  amber: Phys({ color: 0xff9a1a, roughness: 0.1, clearcoat: 1, emissive: 0xff7a00, emissiveIntensity: 0.28 }),
+  red: Phys({ color: 0xc8101c, roughness: 0.1, clearcoat: 1, emissive: 0x8a0008, emissiveIntensity: 0.38 }),
   teal: new THREE.MeshStandardMaterial({ color: 0x1fa79b, roughness: 0.4 }),
   seat: new THREE.MeshStandardMaterial({ color: 0x3a3631, roughness: 0.9 }),
   seatBeige: new THREE.MeshStandardMaterial({ color: 0x9c8466, roughness: 0.9 }),
@@ -185,6 +185,7 @@ export function setSnow(k) { snowU.value = k; }
 const liftU = { value: 0 };
 export function setPaintLift(k) { liftU.value = k; }
 function settleSnow(m) {
+  const liteCoat = profile.lite;
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uSnow = snowU; sh.uniforms.uPaintLift = liftU;
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying float vUp;\nvarying vec2 vSnowXZ;')
@@ -196,15 +197,23 @@ function settleSnow(m) {
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.85, snowK);')
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * uPaintLift * (1.0 - snowK);')
       .replace('#include <lights_physical_fragment>', m.isMeshPhysicalMaterial ? '#include <lights_physical_fragment>\nmaterial.clearcoat *= 1.0 - snowK;' : '#include <lights_physical_fragment>');
+    // On mobile (lite profile without MeshPhysicalMaterial clearcoat), add a cheap Fresnel sky-sheen rim
+    // so car lacquer still catches grazing reflections and reads like glossy automotive paint.
+    if (liteCoat) {
+      sh.fragmentShader = sh.fragmentShader.replace(
+        '#include <opaque_fragment>',
+        'float fres = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.4);\nfloat coatUp = smoothstep(-0.15, 0.85, vUp);\noutgoingLight += mix(diffuseColor.rgb * 0.35 + vec3(0.18), vec3(0.92, 0.96, 1.0), 0.55) * fres * (0.18 + 0.22 * coatUp) * (1.0 - snowK);\n#include <opaque_fragment>'
+      );
+    }
   };
-  m.customProgramCacheKey = () => 'paint-snow';
+  m.customProgramCacheKey = () => (liteCoat ? 'paint-snow-lite' : 'paint-snow');
   return m;
 }
 export function paint(color, metallic = false) {
   const key = color + ':' + metallic;
   if (!paintCache.has(key)) paintCache.set(key, settleSnow(profile.lite
-    ? new THREE.MeshStandardMaterial({ color, metalness: metallic ? 0.45 : 0.1, roughness: metallic ? 0.3 : 0.34, envMapIntensity: 1.35 })
-    : new THREE.MeshPhysicalMaterial({ color, metalness: metallic ? 0.5 : 0.12, roughness: metallic ? 0.36 : 0.42, clearcoat: 1, clearcoatRoughness: 0.045, envMapIntensity: 1.15 })));
+    ? new THREE.MeshStandardMaterial({ color, metalness: metallic ? 0.5 : 0.14, roughness: metallic ? 0.24 : 0.28, envMapIntensity: 1.55 })
+    : new THREE.MeshPhysicalMaterial({ color, metalness: metallic ? 0.52 : 0.12, roughness: metallic ? 0.32 : 0.38, clearcoat: 1, clearcoatRoughness: 0.04, envMapIntensity: 1.28 })));
   return paintCache.get(key);
 }
 

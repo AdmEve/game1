@@ -323,11 +323,12 @@ const blobGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
 blobGeo.userData.keep = true;
 function blobShadow(w: number, d: number): THREE.Object3D {
   if (!blobMat) {
-    // Ambient occlusion under the body: a dark core the shape of the car with a soft falloff.
+    // Rich two-tier automotive contact shadow: soft outer ambient penumbra + tight dark under-chassis core.
     const c = document.createElement('canvas'); c.width = 64; c.height = 128;
     const g = c.getContext('2d')!;
-    g.filter = 'blur(7px)'; g.fillStyle = 'rgba(0,0,0,0.62)'; g.beginPath(); g.roundRect(14, 16, 36, 96, 12); g.fill();
-    g.filter = 'blur(3px)'; g.fillStyle = 'rgba(0,0,0,0.35)'; g.beginPath(); g.roundRect(18, 22, 28, 84, 10); g.fill();
+    g.filter = 'blur(8px)'; g.fillStyle = 'rgba(0,0,0,0.48)'; g.beginPath(); g.roundRect(10, 12, 44, 104, 16); g.fill();
+    g.filter = 'blur(4px)'; g.fillStyle = 'rgba(0,0,0,0.58)'; g.beginPath(); g.roundRect(16, 18, 32, 92, 11); g.fill();
+    g.filter = 'blur(1.5px)'; g.fillStyle = 'rgba(0,0,0,0.34)'; g.beginPath(); g.roundRect(20, 26, 24, 76, 8); g.fill();
     blobMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false });
     blobMat.userData.keep = true;
   }
@@ -335,6 +336,40 @@ function blobShadow(w: number, d: number): THREE.Object3D {
   m.renderOrder = 1;
   m.scale.set(w, 1, d); m.position.y = 0.014;
   m.userData.noPick = true; // a tap on the shadow is a tap on the ground
+  return m;
+}
+
+/** Instanced additive headlight cone on the asphalt for night & dusk chapters (1 draw call for all cars). */
+let beamMat: THREE.MeshBasicMaterial | null = null;
+function headlightBeam(w: number, d: number, frontZ: number): THREE.Object3D {
+  if (!beamMat) {
+    const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+    const g = c.getContext('2d')!;
+    // Twin overlapping warm halogen cones widening forward (toward canvas top = -z).
+    for (const cx of [44, 84]) {
+      const gr = g.createRadialGradient(cx, 122, 3, cx, 64, 86);
+      gr.addColorStop(0, 'rgba(255,244,210,0.85)');
+      gr.addColorStop(0.35, 'rgba(255,232,175,0.38)');
+      gr.addColorStop(0.75, 'rgba(255,220,150,0.10)');
+      gr.addColorStop(1, 'rgba(255,215,140,0)');
+      g.fillStyle = gr;
+      g.beginPath();
+      g.moveTo(cx - 10, 126);
+      g.lineTo(cx - 42, 0);
+      g.lineTo(cx + 42, 0);
+      g.lineTo(cx + 10, 126);
+      g.closePath();
+      g.fill();
+    }
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    beamMat = new THREE.MeshBasicMaterial({ map: t, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false });
+    beamMat.userData.keep = true;
+  }
+  const m = INSTANCED ? slot(blobGeo, beamMat, { renderOrder: 2 }) : new THREE.Mesh(blobGeo, beamMat);
+  m.renderOrder = 2;
+  m.scale.set(w, 1, d);
+  m.position.set(0, 0.022, frontZ - d * 0.48);
+  m.userData.noPick = true;
   return m;
 }
 
@@ -351,7 +386,7 @@ function arrowParts(g: THREE.Group) {
   g.add(e, a);
 }
 
-export function makeVehicle(kind: Kind, color: Color, skin?: string, opts: { arrow?: boolean } = {}): VehicleObj {
+export function makeVehicle(kind: Kind, color: Color, skin?: string, opts: { arrow?: boolean; headlights?: boolean } = {}): VehicleObj {
   const t = template(kind, skin);
   const L = KIND[kind].len * CELL - 0.26;
   const s = L / t.length, sz = Math.min(s, 0.98 / t.width);
@@ -378,6 +413,7 @@ export function makeVehicle(kind: Kind, color: Color, skin?: string, opts: { arr
   const root = new THREE.Group();
   root.add(turn);
   if (kind !== 'bike') root.add(blobShadow(1.3, L * 1.12)); else root.add(blobShadow(0.7, L * 1.15));
+  if (opts.headlights) root.add(headlightBeam(kind === 'bike' ? 0.65 : 1.35, kind === 'bike' ? 1.1 : 1.75, -L * 0.48));
   const box = t.box.clone().applyMatrix4(new THREE.Matrix4().makeScale(s, s, sz));
   return { root, body, arrow, length: L, box };
 }

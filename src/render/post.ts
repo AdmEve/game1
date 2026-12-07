@@ -26,15 +26,25 @@ const VERT = /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position =
 const BRIGHT = /* glsl */ `
 uniform sampler2D tSrc; uniform vec2 texel; uniform float threshold; varying vec2 vUv;
 void main() {
-  vec3 c = vec3(0.0);
-  c += texture2D(tSrc, vUv + texel * vec2(-1.0, -1.0)).rgb;
-  c += texture2D(tSrc, vUv + texel * vec2( 1.0, -1.0)).rgb;
-  c += texture2D(tSrc, vUv + texel * vec2(-1.0,  1.0)).rgb;
-  c += texture2D(tSrc, vUv + texel * vec2( 1.0,  1.0)).rgb;
-  c *= 0.25;
+  // 5-tap Karis-weighted downsample suppresses single-pixel specular fireflies on chrome/glass.
+  vec3 c0 = texture2D(tSrc, vUv).rgb;
+  vec3 c1 = texture2D(tSrc, vUv + texel * vec2(-1.0, -1.0)).rgb;
+  vec3 c2 = texture2D(tSrc, vUv + texel * vec2( 1.0, -1.0)).rgb;
+  vec3 c3 = texture2D(tSrc, vUv + texel * vec2(-1.0,  1.0)).rgb;
+  vec3 c4 = texture2D(tSrc, vUv + texel * vec2( 1.0,  1.0)).rgb;
+  float w0 = 1.0 / (1.0 + max(c0.r, max(c0.g, c0.b)));
+  float w1 = 1.0 / (1.0 + max(c1.r, max(c1.g, c1.b)));
+  float w2 = 1.0 / (1.0 + max(c2.r, max(c2.g, c2.b)));
+  float w3 = 1.0 / (1.0 + max(c3.r, max(c3.g, c3.b)));
+  float w4 = 1.0 / (1.0 + max(c4.r, max(c4.g, c4.b)));
+  vec3 c = (c0 * w0 * 2.0 + c1 * w1 + c2 * w2 + c3 * w3 + c4 * w4) / (w0 * 2.0 + w1 + w2 + w3 + w4);
   float l = max(c.r, max(c.g, c.b));
-  float k = clamp((l - threshold) / max(l, 1e-4), 0.0, 1.0);
-  gl_FragColor = vec4(min(c * k, vec3(24.0)), 1.0);
+  // Soft-knee bloom curve: smooth halation with zero harsh pop around threshold.
+  float knee = threshold * 0.45 + 0.08;
+  float rq = clamp(l - threshold + knee, 0.0, 2.0 * knee);
+  float soft = (rq * rq) / (4.0 * knee + 1e-4);
+  float k = max(soft, l - threshold) / max(l, 1e-4);
+  gl_FragColor = vec4(min(c * clamp(k, 0.0, 1.0), vec3(20.0)), 1.0);
 }`;
 
 const BLUR = /* glsl */ `

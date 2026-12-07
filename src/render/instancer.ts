@@ -15,6 +15,9 @@ export interface Batch {
   mesh: THREE.InstancedMesh | null;
   cap: number;
   n: number;
+  prevN: number;
+  matDirty: boolean;
+  colorDirty: boolean;
   colored: boolean;
   castShadow: boolean;
   renderOrder: number;
@@ -37,7 +40,7 @@ export function batchFor(geometry: THREE.BufferGeometry, material: THREE.Materia
   const key = `${geometry.uuid}|${material.uuid}|${o.castShadow ? 1 : 0}|${o.renderOrder ?? 0}`;
   let b = batches.get(key);
   if (!b) {
-    b = { geometry, material, mesh: null, cap: 0, n: 0, colored: !!o.colored, castShadow: !!o.castShadow, renderOrder: o.renderOrder ?? 0 };
+    b = { geometry, material, mesh: null, cap: 0, n: 0, prevN: -1, matDirty: true, colorDirty: true, colored: !!o.colored, castShadow: !!o.castShadow, renderOrder: o.renderOrder ?? 0 };
     batches.set(key, b);
   }
   if (o.colored) b.colored = true;
@@ -67,7 +70,7 @@ function grow(b: Batch, need: number) {
   }
   m.userData.keep = true;
   m.count = 0;
-  b.mesh = m; b.cap = cap;
+  b.mesh = m; b.cap = cap; b.matDirty = true; b.colorDirty = true; b.prevN = -1;
   host?.add(m);
 }
 
@@ -78,8 +81,24 @@ function collect(o: THREE.Object3D) {
     const s = o as Slot, b = s.batch;
     if (b.n >= b.cap || !b.mesh) grow(b, b.n + 1);
     const m = b.mesh!;
-    s.matrixWorld.toArray(m.instanceMatrix.array, b.n * 16);
-    if (b.colored) (s.tint ?? WHITE).toArray(m.instanceColor!.array, b.n * 3);
+    const ma = m.instanceMatrix.array as Float32Array;
+    const te = s.matrixWorld.elements;
+    const mo = b.n * 16;
+    if (!b.matDirty) {
+      for (let i = 0; i < 16; i++) {
+        if (ma[mo + i] !== te[i]) { b.matDirty = true; break; }
+      }
+    }
+    if (b.matDirty) ma.set(te, mo);
+    if (b.colored) {
+      const ca = m.instanceColor!.array as Float32Array;
+      const col = s.tint ?? WHITE;
+      const co = b.n * 3;
+      if (ca[co] !== col.r || ca[co + 1] !== col.g || ca[co + 2] !== col.b) {
+        ca[co] = col.r; ca[co + 1] = col.g; ca[co + 2] = col.b;
+        b.colorDirty = true;
+      }
+    }
     b.n++;
   }
   const c = o.children;
@@ -88,16 +107,22 @@ function collect(o: THREE.Object3D) {
 
 /** Gather every slot under the registered roots into the instanced meshes (call after matrices are updated). */
 export function syncInstances() {
-  for (const b of batches.values()) b.n = 0;
+  for (const b of batches.values()) { b.n = 0; b.matDirty = false; b.colorDirty = false; }
   for (const r of roots) if (r.parent) collect(r);
   for (const b of batches.values()) {
     const m = b.mesh;
     if (!m) continue;
+    const resized = b.n !== b.prevN;
+    b.prevN = b.n;
     m.count = b.n;
     m.visible = b.n > 0;
     if (b.n) {
-      m.instanceMatrix.clearUpdateRanges(); m.instanceMatrix.addUpdateRange(0, b.n * 16); m.instanceMatrix.needsUpdate = true;
-      if (m.instanceColor) { m.instanceColor.clearUpdateRanges(); m.instanceColor.addUpdateRange(0, b.n * 3); m.instanceColor.needsUpdate = true; }
+      if (b.matDirty || resized) {
+        m.instanceMatrix.clearUpdateRanges(); m.instanceMatrix.addUpdateRange(0, b.n * 16); m.instanceMatrix.needsUpdate = true;
+      }
+      if (m.instanceColor && (b.colorDirty || resized)) {
+        m.instanceColor.clearUpdateRanges(); m.instanceColor.addUpdateRange(0, b.n * 3); m.instanceColor.needsUpdate = true;
+      }
     }
   }
 }

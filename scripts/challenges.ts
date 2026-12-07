@@ -17,11 +17,13 @@ levels.forEach((l, i) => {
   const n = i + 1, cars = l.vehicles.length;
   if (n < 12 || l.intro) return;
   const late = n / levels.length;
-  const tapBudget = (slack: number) => cars + Math.max(1, Math.round(cars * slack));
+  const covered = l.vehicles.some((v) => v.covered);
+  // Humane puzzle limits: tight enough to create urgency without punishing a single phone mis-tap or deep thought.
+  const tapBudget = (slack: number) => cars + Math.max(3, Math.round(cars * slack)) + (covered ? 2 : 0);
   const clock = (perCar: number, extra: number) => Math.round(cars * perCar + extra);
-  if (l.tag === 'boss') { l.moves = tapBudget(0.05); l.time = clock(1.35 - 0.2 * late, 8); nMoves++; nTime++; return; }
-  if (n % 4 === 2) { l.moves = tapBudget(0.07 - 0.03 * late); nMoves++; }
-  else if (n % 4 === 0) { l.time = clock(1.5 - 0.3 * late, 7); nTime++; }
+  if (l.tag === 'boss') { l.moves = tapBudget(0.12); l.time = clock(2.1 - 0.2 * late, 14); nMoves++; nTime++; return; }
+  if (n % 4 === 2) { l.moves = tapBudget(0.14 - 0.04 * late); nMoves++; }
+  else if (n % 4 === 0) { l.time = clock(2.35 - 0.25 * late, 16); nTime++; }
   else if (n % 6 === 3 && n >= 24 && (l.bays ?? 5) >= 4) {
     const tight = { ...l, bays: (l.bays ?? 5) - 1 };
     if (solve(tight).solvable) { l.bays = tight.bays; nBays++; } else skipped++;
